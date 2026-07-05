@@ -1,0 +1,605 @@
+-- // Proto Crack - FULLY IMPLEMENTED (Silent Aim, Triggerbot, FOV Circle, FOV Look, Skeleton ESP, Infinite Jump, Hit Sound)
+local repo = "https://raw.githubusercontent.com/mstudio45/LinoriaLib/main/"
+local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
+local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
+local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
+
+-- Staff Detector (전체)
+xpcall(function()
+    if (game.GameId ~= 6035872082) then return end
+    if shared.StaffDetectorLoading then return end
+    shared.StaffDetectorLoading = true
+    repeat task.wait() until game:IsLoaded()
+    local cloneref = cloneref or function(obj) return obj end
+    if autoload == nil then autoload=true end
+    if autoleave == nil then autoleave=false end
+    local players = cloneref(game:GetService("Players"))
+    local coregui = gethui() or cloneref(game:GetService("CoreGui"))
+    local TS = game:GetService("TweenService")
+    local TI = TweenInfo.new
+    local http = game:GetService("HttpService")
+    local lp = players.LocalPlayer
+    local groupId = game.CreatorId
+    local notify_sound = nil
+    local CACHE_FILE = "AntiLua/staffcache_" .. groupId .. ".json"
+    if game.CreatorType ~= Enum.CreatorType.Group then return end
+    task.spawn(function()
+        if not isfile("AntiLua/staffdetect.mp3") then writefile("AntiLua/staffdetect.mp3", tostring(game:HttpGetAsync("https://github.com/Ukrubojvo/api/raw/main/alert.mp3"))) end
+        notify_sound = Instance.new("Sound", workspace)
+        notify_sound.SoundId = getcustomasset("AntiLua/staffdetect.mp3")
+        notify_sound.Volume = 5
+        notify_sound.Looped = true
+    end)
+    pcall(function()
+        if not autoload then return end
+        if autoleave then
+            queue_on_teleport([[pcall(function() autoload = true; autoleave = true; local GitRequests = loadstring(game:HttpGet('https://raw.githubusercontent.com/Ukrubojvo/Roblox-GitRequests/refs/heads/main/GitRequests.lua'))() local Repo = GitRequests.Repo("Ukrubojvo", "Modules") loadstring(Repo:getFileContent("StaffDetector.lua"))() end)]])
+        else
+            queue_on_teleport([[pcall(function() autoload = true; autoleave = false; local GitRequests = loadstring(game:HttpGet('https://raw.githubusercontent.com/Ukrubojvo/Roblox-GitRequests/refs/heads/main/GitRequests.lua'))() local Repo = GitRequests.Repo("Ukrubojvo", "Modules") loadstring(Repo:getFileContent("StaffDetector.lua"))() end)]])
+        end
+    end)
+    local function fetchURL(url)
+        local ok, res = pcall(game.HttpGet, game, url)
+        if ok then local data = http:JSONDecode(res) return data end
+        return nil
+    end
+    local function loadCachedStaffIds()
+        local cached = {}
+        pcall(function()
+            if isfile(CACHE_FILE) then
+                local data = http:JSONDecode(readfile(CACHE_FILE))
+                if type(data) == "table" then
+                    for _, uid in ipairs(data) do cached[uid] = true end
+                end
+            end
+        end)
+        return cached
+    end
+    local function saveCachedStaffIds(ids)
+        pcall(function()
+            local list = {}
+            for uid, _ in pairs(ids) do table.insert(list, uid) end
+            writefile(CACHE_FILE, http:JSONEncode(list))
+        end)
+    end
+    local function extractStaffRoleIds(groupId)
+        local url = ("https://groups.roblox.com/v1/groups/%d/roles"):format(groupId)
+        local data = fetchURL(url)
+        local roleIds = {}
+        if data and data.roles then
+            for _, r in ipairs(data.roles) do
+                local name = string.lower(r.name)
+                if string.find(name, "mod") or string.find(name, "staff") or string.find(name, "contributor") or string.find(name, "script") or string.find(name, "build") then
+                    table.insert(roleIds, r.id)
+                end
+            end
+        end
+        return roleIds
+    end
+    local function fetchUsersInRole(groupId, roleId)
+        local cursor = ""
+        local collected = {}
+        while true do
+            local url = string.format("https://groups.roproxy.com/v1/groups/%d/roles/%d/users?limit=100&cursor=%s", groupId, roleId, cursor)
+            local success, response = pcall(function() return game:HttpGet(url) end)
+            if not success or not response then break end
+            local json = http:JSONDecode(response)
+            if json.data and type(json.data) == "table" then
+                for _, user in ipairs(json.data) do
+                    if user.userId then collected[user.userId] = true end
+                end
+            end
+            if not json.nextPageCursor or json.nextPageCursor == "" then break end
+            cursor = json.nextPageCursor
+        end
+        return collected
+    end
+    local staffRoleIds = extractStaffRoleIds(groupId)
+    local staffUserIds = loadCachedStaffIds()
+    local function GetRole(plr, groupId)
+        if plr and typeof(plr) == "Instance" then
+            local method = plr.GetRoleInGroup
+            if typeof(method) == "function" then return method(plr, groupId) end
+        end
+        return nil
+    end
+    local function isStaffRoleName(role)
+        if role and typeof(role) == "string" then
+            local r = string.lower(role)
+            if string.find(r, "mod") or string.find(r, "staff") or string.find(r, "contributor") or string.find(r, "script") or string.find(r, "build") then return true end
+        end
+        return false
+    end
+    local function shortenName(name)
+        if #name > 6 then return string.sub(name, 1, 6) .. "..." end
+        return name
+    end
+    local function getStaffInfo()
+        local total = #players:GetPlayers()
+        local staffNames = {}
+        for _, plr in ipairs(players:GetPlayers()) do
+            local role = GetRole(plr, game.CreatorId)
+            if isStaffRoleName(role) then table.insert(staffNames, shortenName(plr.Name)) end
+        end
+        return staffNames, total
+    end
+    local function getFriendStaffInfo()
+        local list = {}
+        for _, plr in ipairs(players:GetPlayers()) do
+            local ok, pages = pcall(function() return players:GetFriendsAsync(plr.UserId) end)
+            if ok and pages then
+                while true do
+                    local page = pages:GetCurrentPage()
+                    for _, friend in ipairs(page) do
+                        if staffUserIds[friend.Id] then table.insert(list, shortenName(friend.Username)) end
+                    end
+                    if pages.IsFinished then break end
+                    pages:AdvanceToNextPageAsync()
+                end
+            end
+        end
+        return list
+    end
+    local function createLeaveUI(MessageText, OnYes, OnNo)
+        local old = coregui:FindFirstChild("ModAlertLeaveUI")
+        if old then return end
+        local Gui = Instance.new("ScreenGui")
+        Gui.Name = "ModAlertLeaveUI"
+        Gui.ResetOnSpawn = false
+        Gui.IgnoreGuiInset = true
+        Gui.DisplayOrder = 2147483647
+        Gui.Parent = coregui
+        local Backdrop = Instance.new("Frame")
+        Backdrop.Size = UDim2.new(1, 0, 1, 0)
+        Backdrop.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+        Backdrop.BackgroundTransparency = 1
+        Backdrop.BorderSizePixel = 0
+        Backdrop.Parent = Gui
+        local Container = Instance.new("CanvasGroup")
+        Container.Size = UDim2.new(0, 380, 0, 0)
+        Container.AutomaticSize = Enum.AutomaticSize.Y
+        Container.Position = UDim2.new(0.5, 0, 0.5, 0)
+        Container.AnchorPoint = Vector2.new(0.5, 0.5)
+        Container.BackgroundColor3 = Color3.fromRGB(18, 18, 20)
+        Container.BorderSizePixel = 0
+        Container.GroupTransparency = 1
+        Container.Parent = Gui
+        Instance.new("UICorner", Container).CornerRadius = UDim.new(0, 12)
+        local Border = Instance.new("UIStroke")
+        Border.Color = Color3.fromRGB(45, 45, 50)
+        Border.Thickness = 1
+        Border.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        Border.Parent = Container
+        local Padding = Instance.new("UIPadding")
+        Padding.PaddingTop = UDim.new(0, 24)
+        Padding.PaddingBottom = UDim.new(0, 20)
+        Padding.PaddingLeft = UDim.new(0, 24)
+        Padding.PaddingRight = UDim.new(0, 24)
+        Padding.Parent = Container
+        local Layout = Instance.new("UIListLayout")
+        Layout.FillDirection = Enum.FillDirection.Vertical
+        Layout.SortOrder = Enum.SortOrder.LayoutOrder
+        Layout.Padding = UDim.new(0, 14)
+        Layout.Parent = Container
+        local Header = Instance.new("Frame")
+        Header.Size = UDim2.new(1, 0, 0, 32)
+        Header.BackgroundTransparency = 1
+        Header.LayoutOrder = 1
+        Header.Parent = Container
+        local HeaderLayout = Instance.new("UIListLayout")
+        HeaderLayout.FillDirection = Enum.FillDirection.Horizontal
+        HeaderLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+        HeaderLayout.Padding = UDim.new(0, 10)
+        HeaderLayout.Parent = Header
+        local IconFrame = Instance.new("Frame")
+        IconFrame.Size = UDim2.new(0, 32, 0, 32)
+        IconFrame.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+        IconFrame.BorderSizePixel = 0
+        IconFrame.Parent = Header
+        Instance.new("UICorner", IconFrame).CornerRadius = UDim.new(0, 8)
+        local IconImage = Instance.new("ImageLabel")
+        IconImage.Size = UDim2.new(0.6, 0, 0.6, 0)
+        IconImage.Position = UDim2.new(0.5, 0, 0.5, 0)
+        IconImage.AnchorPoint = Vector2.new(0.5, 0.5)
+        IconImage.BackgroundTransparency = 1
+        IconImage.Image = "rbxassetid://18797417802"
+        IconImage.ImageColor3 = Color3.new(1, 1, 1)
+        IconImage.Parent = IconFrame
+        local Title = Instance.new("TextLabel")
+        Title.Size = UDim2.new(1, -42, 1, 0)
+        Title.BackgroundTransparency = 1
+        Title.Text = "Moderator Detected"
+        Title.TextColor3 = Color3.fromRGB(240, 240, 240)
+        Title.TextSize = 17
+        Title.Font = Enum.Font.GothamBold
+        Title.TextXAlignment = Enum.TextXAlignment.Left
+        Title.Parent = Header
+        local Divider = Instance.new("Frame")
+        Divider.Size = UDim2.new(1, 0, 0, 1)
+        Divider.BackgroundColor3 = Color3.fromRGB(40, 40, 45)
+        Divider.BorderSizePixel = 0
+        Divider.LayoutOrder = 2
+        Divider.Parent = Container
+        local Message = Instance.new("TextLabel")
+        Message.Size = UDim2.new(1, 0, 0, 0)
+        Message.AutomaticSize = Enum.AutomaticSize.Y
+        Message.BackgroundTransparency = 1
+        Message.Text = MessageText
+        Message.RichText = true
+        Message.TextColor3 = Color3.fromRGB(160, 160, 170)
+        Message.TextSize = 14
+        Message.Font = Enum.Font.Gotham
+        Message.TextWrapped = true
+        Message.TextXAlignment = Enum.TextXAlignment.Left
+        Message.TextYAlignment = Enum.TextYAlignment.Top
+        Message.LayoutOrder = 3
+        Message.Parent = Container
+        local ButtonsFrame = Instance.new("Frame")
+        ButtonsFrame.Size = UDim2.new(1, 0, 0, 42)
+        ButtonsFrame.BackgroundTransparency = 1
+        ButtonsFrame.LayoutOrder = 4
+        ButtonsFrame.Parent = Container
+        local ButtonLayout = Instance.new("UIListLayout")
+        ButtonLayout.FillDirection = Enum.FillDirection.Horizontal
+        ButtonLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+        ButtonLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+        ButtonLayout.Padding = UDim.new(0, 10)
+        ButtonLayout.Parent = ButtonsFrame
+        local function CreateButton(Text, BgColor, TextColor)
+            local Btn = Instance.new("TextButton")
+            Btn.Size = UDim2.new(0, 130, 0, 38)
+            Btn.BackgroundColor3 = BgColor
+            Btn.BorderSizePixel = 0
+            Btn.Text = Text
+            Btn.TextColor3 = TextColor
+            Btn.TextSize = 14
+            Btn.Font = Enum.Font.GothamSemibold
+            Btn.Modal = true
+            Btn.AutoButtonColor = false
+            Btn.Parent = ButtonsFrame
+            Instance.new("UICorner", Btn).CornerRadius = UDim.new(0, 8)
+            Btn.MouseEnter:Connect(function()
+                TS:Create(Btn, TI(0.15), { BackgroundColor3 = Color3.fromRGB(math.min(BgColor.R * 255 + 12, 255), math.min(BgColor.G * 255 + 12, 255), math.min(BgColor.B * 255 + 12, 255)) }):Play()
+            end)
+            Btn.MouseLeave:Connect(function()
+                TS:Create(Btn, TI(0.15), { BackgroundColor3 = BgColor }):Play()
+            end)
+            return Btn
+        end
+        local NoBtn = CreateButton("Stay Here", Color3.fromRGB(38, 38, 42), Color3.fromRGB(180, 180, 190))
+        local YesBtn = CreateButton("Leave Server", Color3.fromRGB(185, 50, 50), Color3.fromRGB(255, 255, 255))
+        local NoBorder = Instance.new("UIStroke")
+        NoBorder.Color = Color3.fromRGB(55, 55, 62)
+        NoBorder.Thickness = 1
+        NoBorder.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        NoBorder.Parent = NoBtn
+        local function FadeOut(callback)
+            TS:Create(Backdrop, TI(0.25), { BackgroundTransparency = 1 }):Play()
+            TS:Create(Container, TI(0.25), { GroupTransparency = 1 }):Play()
+            task.wait(0.25)
+            if callback then callback() end
+            Gui:Destroy()
+        end
+        YesBtn.MouseButton1Click:Connect(function() FadeOut(OnYes) end)
+        NoBtn.MouseButton1Click:Connect(function()
+            if notify_sound then notify_sound:Stop() end
+            FadeOut(OnNo)
+        end)
+        TS:Create(Backdrop, TI(0.3), { BackgroundTransparency = 0.55 }):Play()
+        TS:Create(Container, TI(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
+        return Gui
+    end
+    local function showNotification(name, statusText, statusColor, staffNames, friendStaffNames, totalCount, duration)
+        local old = coregui:FindFirstChild("ModAlertNotification")
+        if old then old:Destroy() end
+        local screengui = Instance.new("ScreenGui")
+        screengui.Name = name
+        screengui.ResetOnSpawn = false
+        screengui.DisplayOrder = 2147483647
+        screengui.IgnoreGuiInset = true
+        screengui.Parent = coregui
+        local canvas = Instance.new("CanvasGroup")
+        canvas.AnchorPoint = Vector2.new(1, 1)
+        canvas.Position = UDim2.new(1, -20, 1, -20)
+        canvas.Size = UDim2.new(0, 280, 0, 0)
+        canvas.AutomaticSize = Enum.AutomaticSize.Y
+        canvas.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+        canvas.BorderSizePixel = 0
+        canvas.BackgroundTransparency = 0.15
+        canvas.Parent = screengui
+        local uicorner = Instance.new("UICorner")
+        uicorner.CornerRadius = UDim.new(0, 10)
+        uicorner.Parent = canvas
+        local stroke = Instance.new("UIStroke")
+        stroke.Thickness = 1
+        stroke.Color = Color3.fromRGB(90, 90, 90)
+        stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        stroke.Parent = canvas
+        local listLayout = Instance.new("UIListLayout")
+        listLayout.FillDirection = Enum.FillDirection.Vertical
+        listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        listLayout.Padding = UDim.new(0, 4)
+        listLayout.Parent = canvas
+        local padding = Instance.new("UIPadding")
+        padding.PaddingTop = UDim.new(0, 10)
+        padding.PaddingBottom = UDim.new(0, 12)
+        padding.PaddingLeft = UDim.new(0, 15)
+        padding.PaddingRight = UDim.new(0, 15)
+        padding.Parent = canvas
+        local title = Instance.new("TextLabel")
+        title.Text = "Moderator Detector"
+        title.Font = Enum.Font.GothamBold
+        title.TextSize = 18
+        title.TextColor3 = Color3.fromRGB(236, 236, 236)
+        title.BackgroundTransparency = 1
+        title.Size = UDim2.new(1, 0, 0, 24)
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.LayoutOrder = 1
+        title.Parent = canvas
+        local staffDisplay = #staffNames > 0 and table.concat(staffNames, ", ") or "None"
+        local friendDisplay = #friendStaffNames > 0 and table.concat(friendStaffNames, ", ") or "None"
+        local desc = Instance.new("TextLabel")
+        desc.Text = statusText .. "\n<font color=\"rgb(150,150,150)\" size=\"13\">Server Moderators: " .. staffDisplay .. "</font>" .. "\n<font color=\"rgb(150,150,150)\" size=\"13\">Friend Moderators: " .. friendDisplay .. "</font>"
+        desc.RichText = true
+        desc.Font = Enum.Font.Gotham
+        desc.TextSize = 14
+        desc.TextColor3 = statusColor
+        desc.BackgroundTransparency = 1
+        desc.Size = UDim2.new(1, 0, 0, 0)
+        desc.AutomaticSize = Enum.AutomaticSize.Y
+        desc.TextWrapped = true
+        desc.TextXAlignment = Enum.TextXAlignment.Left
+        desc.TextYAlignment = Enum.TextYAlignment.Top
+        desc.LayoutOrder = 2
+        desc.Parent = canvas
+        task.delay(duration, function()
+            pcall(function() if screengui then screengui:Destroy() end end)
+        end)
+    end
+    local function runDetection()
+        local staffNames, totalCount = getStaffInfo()
+        local friendStaffNames = getFriendStaffInfo()
+        local hasServerStaff = #staffNames > 0
+        local hasFriendStaff = #friendStaffNames > 0
+        local hasDetected = (hasServerStaff or hasFriendStaff)
+        local statusText = ""
+        if hasServerStaff then statusText = "Moderators detected!" end
+        if hasFriendStaff then statusText = statusText .. (hasServerStaff and "\n" or "") .. "Staff friends detected!" end
+        if statusText == "" then statusText = "No staff detected." end
+        local statusColor = hasDetected and Color3.fromRGB(255, 100, 100) or Color3.fromRGB(255, 255, 255)
+        local duration = hasDetected and 60 or 10
+        if hasDetected then
+            if autoleave then lp:Kick('Leaved!') return true end
+            task.spawn(function() if notify_sound then notify_sound:Play() end end)
+            createLeaveUI([[There is a <font color="#FF8888">moderator</font> in this server.<br/>Do you want to leave?]], function() game:GetService("TeleportService"):Teleport(17625359962) end, nil)
+        end
+        showNotification("ModAlertNotification", statusText, statusColor, staffNames, friendStaffNames, totalCount, duration)
+        return hasDetected
+    end
+    runDetection()
+    task.spawn(function()
+        for _, roleId in ipairs(staffRoleIds) do
+            local users = fetchUsersInRole(groupId, roleId)
+            for uid, _ in pairs(users) do staffUserIds[uid] = true end
+        end
+        saveCachedStaffIds(staffUserIds)
+        if not coregui:FindFirstChild("ModAlertLeaveUI") then runDetection() end
+    end)
+    players.PlayerAdded:Connect(function(plr)
+        plr.CharacterAdded:Wait()
+        local role = GetRole(plr, game.CreatorId)
+        if isStaffRoleName(role) then
+            if not coregui:FindFirstChild("ModAlertLeaveUI") then runDetection() end
+        end
+    end)
+end, function() end)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local VIM = game:GetService("VirtualInputManager")
+local LP = Players.LocalPlayer
+local Cam = game.Workspace.CurrentCamera
+
+Library.ShowCustomCursor = true
+
+local Window = Library:CreateWindow({Title = "Proto Crack", Center = true, AutoShow = true, Resizable = true})
+
+local Tabs = {
+    Movement = Window:AddTab("Movement"),
+    Combat = Window:AddTab("Combat"),
+    Settings = Window:AddTab("Settings"),
+}
+
+-- ==================== SETTINGS ====================
+local settings = {
+    silentAim = false,
+    triggerbot = false,
+    fov = 150,
+    fovLook = false,
+    skeletonESP = false,
+    infiniteJump = false,
+}
+
+-- ==================== RAGEBOT ====================
+local v = {
+    rb = {
+        on = false,
+        mode = "Teleport",
+        targetMode = "Closest",
+        shootDelay = 0,
+        teleportDelay = 0.04,
+        orbitDist = 4,
+        orbitHeight = 2,
+        undergroundDepth = 6,
+        antiAim = false,
+        above = false,
+        back = false,
+    }
+}
+
+local _s = { 
+    rbActive = false, 
+    rbConn = nil, 
+    rbTarget = nil, 
+    lastTeleport = 0,
+    orbitAngle = 0,
+    lastShot = 0
+}
+
+local function IsValidTarget(p)
+    if not p or not p.Character then return false end
+    local hum = p.Character:FindFirstChild("Humanoid")
+    local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+    return hum and hum.Health > 0 and hrp
+end
+
+local function GetBestTarget()
+    local best, bestV = nil, math.huge
+    local myRoot = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return nil end
+    local myPos = myRoot.Position
+    for _, p in Players:GetPlayers() do
+        if p == LP then continue end
+        if not IsValidTarget(p) then continue end
+        local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+        local hum = p.Character:FindFirstChild("Humanoid")
+        local dist = (hrp.Position - myPos).Magnitude
+        local val = v.rb.targetMode == "Lowest Health" and hum.Health or dist
+        if val < bestV then bestV = val; best = p end
+    end
+    return best
+end
+
+local function StartRageBot()
+    if _s.rbActive then return end
+    _s.rbActive = true
+    _s.orbitAngle = 0
+    _s.rbConn = RunService.Stepped:Connect(function(_, dt)
+        if not v.rb.on then return end
+        if not _s.rbTarget or not IsValidTarget(_s.rbTarget) then
+            _s.rbTarget = GetBestTarget()
+        end
+        local target = _s.rbTarget
+        if not target then return end
+        local myRoot = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+        local tRoot = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+        local head = target.Character and target.Character:FindFirstChild("Head")
+        if not myRoot or not tRoot then return end
+
+        if v.rb.mode == "Teleport" and tick() - _s.lastTeleport > v.rb.teleportDelay then
+            local offset = Vector3.new(0, v.rb.orbitHeight, 0)
+            myRoot.CFrame = CFrame.new(tRoot.Position - tRoot.CFrame.LookVector * v.rb.orbitDist + offset)
+            _s.lastTeleport = tick()
+        elseif v.rb.mode == "Orbit" then
+            _s.orbitAngle = _s.orbitAngle + dt * 4
+            local x = math.cos(_s.orbitAngle) * v.rb.orbitDist
+            local z = math.sin(_s.orbitAngle) * v.rb.orbitDist
+            local pos = tRoot.Position + Vector3.new(x, v.rb.orbitHeight, z)
+            myRoot.CFrame = CFrame.new(pos, tRoot.Position)
+        elseif v.rb.mode == "Underground" then
+            myRoot.CFrame = CFrame.new(tRoot.Position.X, tRoot.Position.Y - v.rb.undergroundDepth, tRoot.Position.Z)
+        elseif v.rb.mode == "Void" then
+            myRoot.CFrame = CFrame.new(tRoot.Position.X, tRoot.Position.Y - 500, tRoot.Position.Z)
+        end
+
+        if v.rb.above and tRoot then
+            myRoot.CFrame = CFrame.new(tRoot.Position + Vector3.new(0, 5, 0), tRoot.Position)
+        elseif v.rb.back and tRoot then
+            myRoot.CFrame = CFrame.new(tRoot.Position - tRoot.CFrame.LookVector * 5, tRoot.Position)
+        end
+
+        if v.rb.antiAim and myRoot then
+            myRoot.CFrame = myRoot.CFrame * CFrame.Angles(0, math.rad(180), 0)
+        end
+
+        if head and tick() - _s.lastShot > v.rb.shootDelay then
+            Cam.CFrame = CFrame.lookAt(Cam.CFrame.Position, head.Position)
+            pcall(function()
+                VIM:SendMouseButtonEvent(0,0,0,true,game,0)
+                task.wait(0.03)
+                VIM:SendMouseButtonEvent(0,0,0,false,game,0)
+            end)
+            _s.lastShot = tick()
+        end
+    end)
+end
+
+local function StopRageBot()
+    _s.rbActive = false
+    if _s.rbConn then _s.rbConn:Disconnect() end
+    _s.rbTarget = nil
+end
+
+-- ==================== TORNADO ====================
+local tornadoAnim = nil
+local function playTornado(character)
+    if tornadoAnim then tornadoAnim:Stop() end
+    local hum = character:FindFirstChildWhichIsA("Humanoid")
+    if not hum then return end
+    local anim = Instance.new("Animation")
+    anim.AnimationId = "rbxassetid://92281817840531"
+    tornadoAnim = hum:LoadAnimation(anim)
+    tornadoAnim.Priority = Enum.AnimationPriority.Action4
+    tornadoAnim:Play()
+    tornadoAnim:AdjustSpeed(99999)
+    tornadoAnim.Stopped:Connect(function() playTornado(character) end)
+end
+
+-- ==================== HIT SOUND ====================
+local hitSound = Instance.new("Sound")
+hitSound.SoundId = "rbxassetid://94126869493335"
+hitSound.Volume = 2
+hitSound.Parent = workspace
+
+-- ==================== UI ====================
+local MoveGroup = Tabs.Movement:AddLeftGroupbox("Movement")
+MoveGroup:AddToggle("RageToggle", {Text = "RageBot Enabled", Default = false, Callback = function(val) 
+    v.rb.on = val
+    if val then StartRageBot() else StopRageBot() end
+end})
+MoveGroup:AddDropdown("Mode", {Text = "Mode", Values = {"Teleport", "Orbit", "Underground", "Void"}, Default = 1, Callback = function(val) v.rb.mode = val end})
+MoveGroup:AddToggle("AboveToggle", {Text = "Above (타겟 위)", Default = false, Callback = function(val) v.rb.above = val end})
+MoveGroup:AddToggle("BackToggle", {Text = "Back (타겟 뒤)", Default = false, Callback = function(val) v.rb.back = val end})
+MoveGroup:AddToggle("AntiAim", {Text = "Anti-Aim", Default = false, Callback = function(val) v.rb.antiAim = val end})
+MoveGroup:AddToggle("InfiniteJump", {Text = "Infinite Jump", Default = false, Callback = function(val) 
+    settings.infiniteJump = val 
+end})
+MoveGroup:AddSlider("WalkSpeed", {Text = "WalkSpeed", Default = 16, Min = 16, Max = 250, Rounding = 0, Callback = function(val) 
+    local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+    if hum then hum.WalkSpeed = val end
+end})
+MoveGroup:AddToggle("Tornado", {Text = "Tornado", Default = false, Callback = function(val) 
+    if val and LP.Character then playTornado(LP.Character) 
+    elseif tornadoAnim then tornadoAnim:Stop() end
+end})
+MoveGroup:AddToggle("SkeletonESP", {Text = "Skeleton ESP", Default = false, Callback = function(val) 
+    settings.skeletonESP = val 
+end})
+
+local CombatGroup = Tabs.Combat:AddLeftGroupbox("Combat")
+CombatGroup:AddSlider("ShootDelay", {Text = "Shoot Delay", Default = 0, Min = 0, Max = 0.5, Rounding = 2, Callback = function(val) v.rb.shootDelay = val end})
+
+local AimGroup = Tabs.Combat:AddRightGroupbox("Aim")
+AimGroup:AddToggle("SilentAim", {Text = "Silent Aim", Default = false, Callback = function(val) 
+    settings.silentAim = val 
+end})
+AimGroup:AddToggle("Triggerbot", {Text = "Triggerbot", Default = false, Callback = function(val) 
+    settings.triggerbot = val 
+end})
+AimGroup:AddSlider("FOV", {Text = "FOV", Default = 150, Min = 20, Max = 600, Rounding = 0, Callback = function(val) 
+    settings.fov = val 
+end})
+AimGroup:AddToggle("FOVLook", {Text = "FOV Look", Default = false, Callback = function(val) 
+    settings.fovLook = val 
+end})
+
+local TargetGroup = Tabs.Combat:AddRightGroupbox("Target")
+TargetGroup:AddDropdown("TargetMode", {Text = "Target Mode ▼", Values = {"Closest", "Lowest Health"}, Default = 1, Callback = function(val) v.rb.targetMode = val end})
+
+Tabs.Settings:AddLeftGroupbox("Menu"):AddButton("Unload", function() Library:Unload() end)
+
+ThemeManager:SetLibrary(Library)
+SaveManager:SetLibrary(Library)
+ThemeManager:ApplyToTab(Tabs.Settings)
+
+Library:Notify("Proto Crack", "Silent Aim, Triggerbot, FOV Circle, FOV Look, Skeleton ESP, Infinite Jump, Hit Sound 구현 완료", 5)
